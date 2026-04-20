@@ -1,5 +1,7 @@
 # `@wasm-split/runtime`
 
+**English** · [简体中文](./README.zh-CN.md)
+
 Browser runtime for the [`wasm-split`](..) toolchain — the Rust CLI
 that produces the primary / secondary `.wasm` pair this package
 consumes lives in the parent directory of this package inside the
@@ -29,9 +31,7 @@ const loader = new WasmSplitLoader({
   primary:   '/dist/primary.wasm',
   secondary: '/dist/secondary.wasm',
   manifest:  '/dist/split-manifest.json',
-  // Eager: secondary downloads in parallel with primary instantiation
-  // (default). Lazy: only when you call `loadSecondary()`.
-  strategy: 'eager',
+  strategy: 'eager', // see "Loading strategies" below
   imports: {
     env: {
       // ...your existing env imports for the original wasm
@@ -51,19 +51,58 @@ await secondaryReady;
 exports.openPlayerInventory();
 ```
 
+## Loading strategies
+
+`strategy` controls **when** secondary is fetched + instantiated. All three
+strategies share the same `secondaryReady` / `loadSecondary()` surface, so
+you can switch between them without changing call sites.
+
+| strategy | when secondary loads | cold call before ready |
+| --- | --- | --- |
+| `eager` (default) | in parallel with primary instantiation | throws `SecondaryNotReadyError` |
+| `lazy` | only when you explicitly call `loadSecondary()` | throws `SecondaryNotReadyError` |
+| `on-demand` | the first cold stub auto-kicks `loadSecondary()` in the background | throws `SecondaryNotReadyError` for the offending call; subsequent calls succeed after `await secondaryReady` |
+
+### Using your own preload pipeline
+
+The `secondary` option accepts more than a URL — anything "bytes-shaped" or
+`WebAssembly.Module`-shaped works, including `Promise`s and thunks. That
+way the host-side prefetch (route-based, idle-callback, `<link rel=prefetch>`,
+service worker, etc.) can hand the loader whatever shape it already has
+without re-fetching:
+
+```ts
+// 1. Host-driven preload — just hand the in-flight fetch to the loader.
+const inflight = fetch('/dist/secondary.wasm');
+new WasmSplitLoader({ /* ... */, secondary: inflight, strategy: 'eager' });
+
+// 2. Pre-compiled at boot — skip compile on the critical path.
+const secondaryModule = await WebAssembly.compileStreaming(
+  fetch('/dist/secondary.wasm'),
+);
+new WasmSplitLoader({ /* ... */, secondary: secondaryModule });
+
+// 3. Fully deferred — thunk is only invoked on the first cold hit.
+new WasmSplitLoader({
+  /* ... */,
+  secondary: () => fetch('/dist/secondary.wasm'),
+  strategy: 'on-demand',
+});
+```
+
 ## API
 
 ### `new WasmSplitLoader(options)`
 
 | option | type | description |
 |---|---|---|
-| `primary`   | `string \| URL \| Response \| ArrayBuffer \| Uint8Array` | Primary wasm source. |
-| `secondary` | same | Secondary wasm source. |
+| `primary`   | `WasmSource` (`string \| URL \| Response \| Promise<Response> \| ArrayBuffer \| Uint8Array`) | Primary wasm source. Always fetched eagerly. |
+| `secondary` | `DeferredWasmSource` — any `WasmSource`, `WebAssembly.Module`, `Promise` of either, or a zero-arg thunk returning any of the above | Secondary wasm. Thunks are only invoked when the load actually happens, which pairs with `strategy: 'on-demand'`. |
 | `manifest`  | `SplitManifest \| WasmSource` | Either the parsed `split-manifest.json` object or a URL/Response/bytes pointing at one. |
-| `strategy`  | `'eager' \| 'lazy'` | When to start fetching secondary. Default `'eager'`. |
+| `strategy`  | `'eager' \| 'lazy' \| 'on-demand'` | When to start fetching secondary. Default `'eager'`. See "Loading strategies" above. |
 | `imports`   | `WebAssembly.Imports` | User imports passed through to primary. |
 | `fetch`     | `typeof fetch` | Override fetch — used by the test harness. |
-| `onColdHit` | `(tableId, ready) => void` | Telemetry hook fired on every stub entry. Useful for spotting cold paths that weren't supposed to ship cold. |
+| `onColdHit` | `(tableId, ready) => void` | Telemetry hook fired on every stub entry. Useful for spotting cold paths that weren't supposed to ship cold, and for triggering an optional `loadSecondary()` yourself. |
 
 ### `loader.instantiate()` → `Promise<WasmSplitInstance>`
 

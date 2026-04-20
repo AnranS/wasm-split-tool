@@ -4,9 +4,11 @@
 > **secondary** module that share memory, table, and globals. Ship less
 > wasm at boot, stream the rest in the background.
 
+**English** · [简体中文](./README.zh-CN.md)
+
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![rust 1.85+](https://img.shields.io/badge/rust-1.85%2B%20%7C%20edition%202024-orange.svg)](./Cargo.toml)
-[![tests](https://img.shields.io/badge/tests-13%20rust%20%2B%2011%20ts-brightgreen)](#testing)
+[![tests](https://img.shields.io/badge/tests-13%20rust%20%2B%2015%20ts-brightgreen)](#testing)
 
 This is a Rust re-implementation of the WebAssembly code-splitting trick
 that ships inside [WeChat's mini-game](https://developers.weixin.qq.com/miniprogram/dev/framework/subpackages/)
@@ -237,7 +239,7 @@ const loader = new WasmSplitLoader({
   primary:   '/dist/primary.wasm',
   secondary: '/dist/secondary.wasm',
   manifest:  '/dist/split-manifest.json',
-  strategy:  'eager',          // start secondary fetch in parallel with primary
+  strategy:  'eager',          // 'eager' | 'lazy' | 'on-demand'
   imports:   { env: { /* ... */ } },
 });
 
@@ -248,7 +250,23 @@ await secondaryReady;          // cold path: must await before calling
 exports.openPlayerInventory();
 ```
 
-See [`runtime/README.md`](./runtime/README.md) for full API docs.
+Three loading modes, one API:
+
+- **`eager`** *(default)* — secondary is fetched and instantiated in parallel
+  with primary. Gate cold UI on `secondaryReady`.
+- **`lazy`** — secondary is loaded only when you call `loadSecondary()`
+  yourself. Best when you already have a preload pipeline (route-based,
+  `<link rel=prefetch>`, service worker, etc.).
+- **`on-demand`** — no up-front fetch. The first cold stub to fire
+  auto-kicks `loadSecondary()` in the background; that one call still
+  throws `SecondaryNotReadyError` (wasm is synchronous), but anything
+  awaiting `secondaryReady` unblocks as soon as the load finishes.
+
+`secondary` accepts more than a URL — any `WasmSource`, a pre-compiled
+`WebAssembly.Module`, a `Promise` of either, or a thunk returning any of the
+above. This lets the host's own prefetch hand the loader already-in-flight
+bytes or a `compileStreaming`-warmed `Module` without re-fetching. See
+[`runtime/README.md`](./runtime/README.md) for full API docs.
 
 ## CLI reference
 
@@ -425,7 +443,7 @@ wasm-split-tool/              repo root (also the Rust crate root)
 └── runtime/                  @wasm-split/runtime (TS/ESM npm package)
     ├── package.json
     ├── src/
-    │   ├── loader.ts         WasmSplitLoader (eager/lazy strategies)
+    │   ├── loader.ts         WasmSplitLoader (eager / lazy / on-demand)
     │   ├── prepare.ts        createPrepareClient (Uint32Array batching)
     │   ├── manifest.ts       SplitManifest type
     │   └── errors.ts
@@ -439,7 +457,7 @@ wasm-split-tool/              repo root (also the Rust crate root)
 # Rust — 13 tests across 3 suites
 cargo test --release
 
-# TypeScript runtime — 11 tests
+# TypeScript runtime — 15 tests
 cd runtime && npm install && npm test
 ```
 
@@ -457,9 +475,12 @@ cd runtime && npm install && npm test
 
 **TS suites**
 
-- `runtime/test/loader.test.ts` (×5) — `WasmSplitLoader` eager/lazy,
+- `runtime/test/loader.test.ts` (×9) — `WasmSplitLoader` across all
+  three strategies (`eager` / `lazy` / `on-demand`),
   `SecondaryNotReadyError`, the `onColdHit` telemetry hook,
-  `loadSecondary` idempotence, user-import merging.
+  `loadSecondary` idempotence, host-preloaded inputs
+  (`WebAssembly.Module`, in-flight `Promise<ArrayBuffer>`, thunks),
+  and user-import merging.
 - `runtime/test/prepare.test.ts` (×6) — `createPrepareClient`
   batching, periodic flush ordering, i32↔u32 coercion, bitmap alloc,
   flush-error reporting.

@@ -1,28 +1,65 @@
 import type { SplitManifest } from './manifest.js';
 import { IncompatiblePrimaryError, SecondaryNotReadyError } from './errors.js';
 
-/** Anything that can be turned into a streaming response. */
+/** Anything that can be turned into a streaming response or raw bytes. */
 export type WasmSource = string | URL | Response | Promise<Response> | ArrayBuffer | Uint8Array;
+
+/**
+ * Input for the secondary module. On top of the eager {@link WasmSource}
+ * values, the loader also accepts:
+ *
+ * - a pre-compiled `WebAssembly.Module` (e.g. from
+ *   `WebAssembly.compileStreaming` run at app boot / idle time),
+ * - an in-flight `Promise` that resolves to bytes / a `Response` / a `Module`,
+ * - a zero-arg thunk that returns any of the above — only invoked the first
+ *   time `loadSecondary()` runs, which pairs naturally with
+ *   `strategy: 'on-demand'`.
+ *
+ * This lets the host's own preloading pipeline (route-based prefetch, idle
+ * callbacks, CDN hints, service workers) feed the loader whatever shape it
+ * already has — no double-fetching.
+ */
+export type DeferredWasmSource =
+  | WasmSource
+  | WebAssembly.Module
+  | Promise<WasmSource | WebAssembly.Module>
+  | (() =>
+      | WasmSource
+      | WebAssembly.Module
+      | Promise<WasmSource | WebAssembly.Module>);
 
 export interface WasmSplitLoaderOptions {
   /** Primary wasm: the eagerly-loaded module that boots immediately. */
   primary: WasmSource;
-  /** Secondary wasm: holds the cold function bodies, fetched in the background. */
-  secondary: WasmSource;
+  /**
+   * Secondary wasm: holds the cold function bodies. Accepts raw bytes, a
+   * URL/Response, a pre-compiled `WebAssembly.Module`, a `Promise` of any of
+   * those, or a thunk that returns one (see {@link DeferredWasmSource}).
+   */
+  secondary: DeferredWasmSource;
   /** Manifest produced by `wasm-split split`. Either an object or a URL/Response. */
   manifest: SplitManifest | WasmSource;
 
   /**
-   * `eager` (default) — start fetching + instantiating secondary in parallel
-   * with primary, so cold paths become callable as soon as `secondaryReady`
-   * resolves. This is the right choice for any flow where you control the
-   * "now safe to enter cold UI" handoff.
+   * When to fetch + instantiate the secondary module.
    *
-   * `lazy` — only fetch secondary when the caller explicitly invokes
-   * `loadSecondary()`. Useful when cold paths are gated behind a route or
-   * an explicit user action.
+   * - `eager` (default) — start as soon as primary finishes, in parallel with
+   *   user code. Cold paths become callable the moment `secondaryReady`
+   *   resolves. Best for flows where you can gate UI on a ready signal.
+   *
+   * - `lazy` — do nothing until the caller explicitly invokes
+   *   `loadSecondary()`. Cold-path calls before that will throw
+   *   `SecondaryNotReadyError`. Best when the host already has its own
+   *   preload pipeline and wants total control.
+   *
+   * - `on-demand` — don't fetch upfront; the *first* cold-path stub to fire
+   *   auto-kicks `loadSecondary()` in the background. The offending call
+   *   still throws `SecondaryNotReadyError` (wasm is synchronous — JS can't
+   *   block it on an async fetch), but subsequent calls after
+   *   `secondaryReady` resolves will succeed. Pair with a `secondary` thunk
+   *   if you want the fetch to be fully deferred.
    */
-  strategy?: 'eager' | 'lazy';
+  strategy?: 'eager' | 'lazy' | 'on-demand';
 
   /** Imports passed through to primary (e.g. `{ env: { ... } }`). */
   imports?: WebAssembly.Imports;
@@ -50,7 +87,11 @@ export interface WasmSplitInstance {
   secondaryReady: Promise<void>;
   /** True when `secondaryReady` has resolved. Cheap to poll from a render loop. */
   isSecondaryReady(): boolean;
-  /** Idempotent. Triggers (or returns the in-flight) secondary load. */
+  /**
+   * Idempotent. Triggers (or returns the in-flight) secondary load. Safe to
+   * call from user code, from the `onColdHit` hook, or both — all callers
+   * get the same `Promise<void>`.
+   */
   loadSecondary(): Promise<void>;
 }
 
@@ -73,6 +114,7 @@ export class WasmSplitLoader {
       0,
     );
 
+    const strategy = this.opts.strategy ?? 'eager';
     let secondaryLoaded = false;
     let secondaryPromise: Promise<void> | null = null;
     let resolveReady!: () => void;
@@ -88,13 +130,20 @@ export class WasmSplitLoader {
         [manifest.wait_function]: () => {
           const tid = waitGlobal.value as number;
           this.opts.onColdHit?.(tid, secondaryLoaded);
-          if (!secondaryLoaded) {
-            // Best we can do: throw a typed error. Browsers can't block
-            // a sync wasm call on an async fetch.
-            throw new SecondaryNotReadyError(tid);
+          if (secondaryLoaded) {
+            // Secondary already overwrote the table slot — the stub will
+            // now dispatch through `call_indirect` to the real impl.
+            return;
           }
-          // Secondary already overwrote the table slot — the stub will now
-          // dispatch through `call_indirect` to the real implementation.
+          if (strategy === 'on-demand') {
+            // Kick the load in the background; the current call still
+            // has to fail (wasm is synchronous), but any caller awaiting
+            // `secondaryReady` will unblock once this resolves.
+            void loadSecondary().catch(() => {
+              /* error surfaced via secondaryReady */
+            });
+          }
+          throw new SecondaryNotReadyError(tid);
         },
       },
     });
@@ -107,7 +156,8 @@ export class WasmSplitLoader {
       secondaryPromise = (async () => {
         const secondaryImports = buildSecondaryImports(primary, manifest, waitGlobal);
         try {
-          await instantiateWasm(this.opts.secondary, secondaryImports, fetchFn);
+          const resolved = await resolveDeferredSource(this.opts.secondary);
+          await instantiateWasm(resolved, secondaryImports, fetchFn);
           secondaryLoaded = true;
           resolveReady();
         } catch (e) {
@@ -119,7 +169,7 @@ export class WasmSplitLoader {
       return secondaryPromise;
     };
 
-    if ((this.opts.strategy ?? 'eager') === 'eager') {
+    if (strategy === 'eager') {
       // Don't await — let it race with the user code that follows.
       // Errors are still surfaced via `secondaryReady`.
       void loadSecondary().catch(() => {
@@ -233,11 +283,29 @@ async function resolveManifest(
   return (await response.json()) as SplitManifest;
 }
 
+/**
+ * Normalize a {@link DeferredWasmSource} to a concrete value that
+ * {@link instantiateWasm} can consume. Thunks are invoked exactly here, so
+ * `strategy: 'on-demand'` + a `() => fetch(...)` thunk really does delay
+ * the network hit until first use.
+ */
+async function resolveDeferredSource(
+  source: DeferredWasmSource,
+): Promise<WasmSource | WebAssembly.Module> {
+  const raw = typeof source === 'function' ? (source as () => unknown)() : source;
+  return (await raw) as WasmSource | WebAssembly.Module;
+}
+
 async function instantiateWasm(
-  source: WasmSource,
+  source: WasmSource | WebAssembly.Module,
   imports: WebAssembly.Imports,
   fetchFn: typeof fetch,
-): Promise<WebAssembly.WebAssemblyInstantiatedSource> {
+): Promise<{ instance: WebAssembly.Instance }> {
+  // Pre-compiled module: reuse the compile work, go straight to instantiate.
+  if (source instanceof WebAssembly.Module) {
+    const instance = await WebAssembly.instantiate(source, imports);
+    return { instance };
+  }
   // Direct bytes — go through `instantiate`.
   if (source instanceof ArrayBuffer) {
     return WebAssembly.instantiate(source, imports);

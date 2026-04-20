@@ -2,9 +2,14 @@
  * Thrown when a cold function's stub fires before the secondary module has
  * finished loading. In a browser this is the only failure mode that can't
  * be auto-recovered: WebAssembly calls are synchronous and we can't block
- * the main thread on an async fetch. Always `await loader.secondaryReady`
- * (or use `strategy: 'eager'` and gate UI behind `secondaryReady`) before
- * touching cold-only paths.
+ * the main thread on an async fetch. Strategies:
+ *
+ * - `eager` — gate UI behind `await loader.secondaryReady` so cold paths
+ *   are only reachable after the module is live.
+ * - `lazy` — explicitly `await loader.loadSecondary()` at a safe moment
+ *   (e.g. on route entry, idle callback).
+ * - `on-demand` — this error still fires on the first hit, but that same
+ *   hit kicks off the background load. Retry after `secondaryReady`.
  */
 export class SecondaryNotReadyError extends Error {
   readonly tableId: number;

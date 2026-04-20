@@ -1,14 +1,34 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use wasm_split::{
     collect::{run as run_collect, CollectConfig, HotListFormat},
     host_client_js, local_funcidxs, prepare_bytes, split, split_archive, ArchiveOptions,
-    ColdSelector, ColdToHotPolicy, PrepareMode, SplitConfig,
+    ColdSelector, ColdToHotPolicy, PrepareMode, SplitConfig, DEFAULT_COLLECT_ENDPOINT,
+    DEFAULT_COLLECT_LISTEN,
 };
+
+// ---------------------------------------------------------------------------
+// defaults in one place, so `--output-dir` can compose them without
+// hardcoding strings in three args each.
+// ---------------------------------------------------------------------------
+const DEFAULT_SPLIT_PRIMARY_OUT: &str = "primary.wasm";
+const DEFAULT_SPLIT_SECONDARY_OUT: &str = "secondary.wasm";
+const DEFAULT_SPLIT_MANIFEST_OUT: &str = "split-manifest.json";
+/// Archive mode's default primary name differs from split mode's so the two
+/// subcommands can run with `--output-dir` pointing at the same directory
+/// without clobbering each other.
+const DEFAULT_ARCHIVE_PRIMARY_OUT: &str = "primary.archive.wasm";
+const DEFAULT_ARCHIVE_OUT: &str = "func_archive.bin";
+const DEFAULT_ARCHIVE_MANIFEST_OUT: &str = "archive-manifest.json";
+const DEFAULT_PREPARE_OUT: &str = "instrumented.wasm";
+const DEFAULT_PREPARE_MANIFEST_OUT: &str = "prepare-manifest.json";
+const DEFAULT_PREPARE_CLIENT_JS_OUT: &str = "prepare-client.js";
+const DEFAULT_COLLECT_OUT: &str = "hot-funcidx.txt";
+const DEFAULT_COLLECT_SUMMARY_OUT: &str = "collect-summary.json";
 
 #[derive(Parser)]
 #[command(
@@ -51,22 +71,35 @@ struct SplitArgs {
     input: PathBuf,
 
     /// File listing cold functions (one funcidx or name per line). Mutually
-    /// exclusive with --hot-list.
-    #[arg(short = 'l', long, conflicts_with = "hot_list")]
-    split_list: Option<PathBuf>,
+    /// exclusive with --hot-list. (`--split-list` kept as alias for
+    /// backwards compatibility with existing scripts.)
+    #[arg(
+        short = 'l',
+        long = "cold-list",
+        visible_alias = "split-list",
+        conflicts_with = "hot_list"
+    )]
+    cold_list: Option<PathBuf>,
 
     /// File listing hot functions (one funcidx per line — typically the
     /// output of `wasm-split collect`). The cold set is derived as
     /// `all_local_funcs - hot_funcs`.
-    #[arg(long, conflicts_with = "split_list")]
+    #[arg(long, conflicts_with = "cold_list")]
     hot_list: Option<PathBuf>,
 
-    #[arg(long, default_value = "primary.wasm")]
-    primary_out: PathBuf,
-    #[arg(long, default_value = "secondary.wasm")]
-    secondary_out: PathBuf,
-    #[arg(long, default_value = "split-manifest.json")]
-    manifest_out: PathBuf,
+    /// Write every default-named output (primary, secondary, manifest)
+    /// into this directory instead of the current working directory.
+    /// Explicit `--primary-out` / `--secondary-out` / `--manifest-out`
+    /// still win when set.
+    #[arg(short = 'O', long)]
+    output_dir: Option<PathBuf>,
+
+    #[arg(long)]
+    primary_out: Option<PathBuf>,
+    #[arg(long)]
+    secondary_out: Option<PathBuf>,
+    #[arg(long)]
+    manifest_out: Option<PathBuf>,
 
     /// Refuse to split when cold functions directly call hot internals.
     /// Default behaviour rewrites those into call_indirect via the shared
@@ -77,23 +110,33 @@ struct SplitArgs {
     /// Keep custom sections (name, producers, ...) in both outputs.
     #[arg(long)]
     keep_custom_sections: bool,
+
+    /// Print a JSON summary on stdout instead of the human-readable one.
+    /// The JSON shape is stable and script-friendly:
+    /// `{"primary": {...}, "secondary": {...}, "manifest": {...}, "paths": {...}}`.
+    #[arg(long)]
+    json: bool,
 }
 
 fn run_split(args: SplitArgs) -> Result<()> {
+    let primary_out = resolve_out(&args.output_dir, args.primary_out.as_ref(), DEFAULT_SPLIT_PRIMARY_OUT);
+    let secondary_out = resolve_out(&args.output_dir, args.secondary_out.as_ref(), DEFAULT_SPLIT_SECONDARY_OUT);
+    let manifest_out = resolve_out(&args.output_dir, args.manifest_out.as_ref(), DEFAULT_SPLIT_MANIFEST_OUT);
+
     let bytes =
         std::fs::read(&args.input).with_context(|| format!("read {}", args.input.display()))?;
 
-    let cold_functions: Vec<ColdSelector> = match (&args.split_list, &args.hot_list) {
+    let cold_functions: Vec<ColdSelector> = match (&args.cold_list, &args.hot_list) {
         (Some(p), None) => parse_cold_list(p)?,
         (None, Some(p)) => derive_cold_from_hot(p, &bytes)?,
-        (None, None) => bail!("either --split-list or --hot-list is required"),
+        (None, None) => bail!("either --cold-list (alias --split-list) or --hot-list is required"),
         (Some(_), Some(_)) => unreachable!("clap conflicts_with should prevent this"),
     };
 
     let cold_to_hot = if args.strict_cold_to_hot {
-        ColdToHotPolicy::Reject
+        ColdToHotPolicy::Strict
     } else {
-        ColdToHotPolicy::RewriteToIndirect
+        ColdToHotPolicy::Rewrite
     };
     let result = split(
         &args.input,
@@ -104,30 +147,45 @@ fn run_split(args: SplitArgs) -> Result<()> {
         },
     )?;
 
-    std::fs::write(&args.primary_out, &result.primary_wasm)?;
-    std::fs::write(&args.secondary_out, &result.secondary_wasm)?;
-    std::fs::write(
-        &args.manifest_out,
-        serde_json::to_string_pretty(&result.manifest)?,
-    )?;
+    ensure_parent_dirs(&[&primary_out, &secondary_out, &manifest_out])?;
+    std::fs::write(&primary_out, &result.primary_wasm)?;
+    std::fs::write(&secondary_out, &result.secondary_wasm)?;
+    std::fs::write(&manifest_out, serde_json::to_string_pretty(&result.manifest)?)?;
 
-    println!(
-        "primary  -> {} ({} bytes, {} funcs)",
-        args.primary_out.display(),
-        result.manifest.primary.size_bytes,
-        result.manifest.primary.function_count,
-    );
-    println!(
-        "secondary -> {} ({} bytes, {} funcs)",
-        args.secondary_out.display(),
-        result.manifest.secondary.size_bytes,
-        result.manifest.secondary.function_count,
-    );
-    println!(
-        "manifest  -> {} (table size {})",
-        args.manifest_out.display(),
-        result.manifest.table_size,
-    );
+    if args.json {
+        let out = serde_json::json!({
+            "mode": "split",
+            "primary":   result.manifest.primary,
+            "secondary": result.manifest.secondary,
+            "table_size": result.manifest.table_size,
+            "schema_version": result.manifest.schema_version,
+            "tool_version":   result.manifest.tool_version,
+            "paths": {
+                "primary":   primary_out,
+                "secondary": secondary_out,
+                "manifest":  manifest_out,
+            },
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "primary   -> {} ({} bytes, {} funcs)",
+            primary_out.display(),
+            result.manifest.primary.size_bytes,
+            result.manifest.primary.function_count,
+        );
+        println!(
+            "secondary -> {} ({} bytes, {} funcs)",
+            secondary_out.display(),
+            result.manifest.secondary.size_bytes,
+            result.manifest.secondary.function_count,
+        );
+        println!(
+            "manifest  -> {} (table size {})",
+            manifest_out.display(),
+            result.manifest.table_size,
+        );
+    }
     Ok(())
 }
 
@@ -168,20 +226,30 @@ struct ArchiveArgs {
     input: PathBuf,
 
     /// File listing cold functions (one funcidx or name per line). Mutually
-    /// exclusive with --hot-list.
-    #[arg(short = 'l', long, conflicts_with = "hot_list")]
-    split_list: Option<PathBuf>,
+    /// exclusive with --hot-list. (`--split-list` kept as alias.)
+    #[arg(
+        short = 'l',
+        long = "cold-list",
+        visible_alias = "split-list",
+        conflicts_with = "hot_list"
+    )]
+    cold_list: Option<PathBuf>,
 
     /// File listing hot functions (funcidx per line). Cold = all - hot.
-    #[arg(long, conflicts_with = "split_list")]
+    #[arg(long, conflicts_with = "cold_list")]
     hot_list: Option<PathBuf>,
 
-    #[arg(long, default_value = "primary.wasm")]
-    primary_out: PathBuf,
-    #[arg(long, default_value = "func_archive.bin")]
-    archive_out: PathBuf,
-    #[arg(long, default_value = "archive-manifest.json")]
-    manifest_out: PathBuf,
+    /// Write every default-named output into this directory. Explicit
+    /// `--*-out` flags still win.
+    #[arg(short = 'O', long)]
+    output_dir: Option<PathBuf>,
+
+    #[arg(long)]
+    primary_out: Option<PathBuf>,
+    #[arg(long)]
+    archive_out: Option<PathBuf>,
+    #[arg(long)]
+    manifest_out: Option<PathBuf>,
 
     /// Disable per-function Brotli compression. Makes the archive ~2×
     /// larger but skips decompression on the host.
@@ -195,37 +263,64 @@ struct ArchiveArgs {
     /// Entries per batch: one `WebAssembly.Instance` owns this many
     /// cold bodies. Lower values cut the amount of cold code compiled
     /// per first-call but inflate per-instance JIT metadata overhead.
-    /// 0 disables batching.
+    /// Must be >= 1.
     #[arg(long, default_value_t = 32)]
     batch_size: u32,
+
+    /// Refuse to build when cold functions directly call hot internals.
+    /// Default rewrites those into `call_indirect` via the shared table.
+    /// The archive builder always rewrites the *cold* side too; this
+    /// only controls whether to fail fast on an unexpected cold→hot
+    /// direct call.
+    #[arg(long)]
+    strict_cold_to_hot: bool,
 
     /// Keep custom sections (name, producers, ...) in the primary.
     #[arg(long)]
     keep_custom_sections: bool,
+
+    /// Print a JSON summary on stdout instead of the human-readable one.
+    #[arg(long)]
+    json: bool,
 }
 
 fn run_archive(args: ArchiveArgs) -> Result<()> {
     if args.brotli_quality > 11 {
         bail!("--brotli-quality must be in 0..=11 (got {})", args.brotli_quality);
     }
+    if args.batch_size == 0 {
+        // Historical quirk: an earlier iteration treated 0 as "no batching",
+        // but every runtime path — sync inject, incremental fill, eviction —
+        // assumes at least one entry per batch. Fail loudly rather than
+        // silently producing an archive that can't be loaded.
+        bail!("--batch-size must be >= 1 (got 0)");
+    }
+
+    let primary_out = resolve_out(&args.output_dir, args.primary_out.as_ref(), DEFAULT_ARCHIVE_PRIMARY_OUT);
+    let archive_out = resolve_out(&args.output_dir, args.archive_out.as_ref(), DEFAULT_ARCHIVE_OUT);
+    let manifest_out = resolve_out(&args.output_dir, args.manifest_out.as_ref(), DEFAULT_ARCHIVE_MANIFEST_OUT);
+
     let bytes =
         std::fs::read(&args.input).with_context(|| format!("read {}", args.input.display()))?;
 
-    let cold_functions: Vec<ColdSelector> = match (&args.split_list, &args.hot_list) {
+    let cold_functions: Vec<ColdSelector> = match (&args.cold_list, &args.hot_list) {
         (Some(p), None) => parse_cold_list(p)?,
         (None, Some(p)) => derive_cold_from_hot(p, &bytes)?,
-        (None, None) => bail!("either --split-list or --hot-list is required"),
+        (None, None) => bail!("either --cold-list (alias --split-list) or --hot-list is required"),
         (Some(_), Some(_)) => unreachable!("clap conflicts_with should prevent this"),
+    };
+
+    let cold_to_hot = if args.strict_cold_to_hot {
+        ColdToHotPolicy::Strict
+    } else {
+        ColdToHotPolicy::Rewrite
     };
 
     let result = split_archive(
         &args.input,
         &SplitConfig {
             cold_functions,
-            // Archive mode does its own rewrite; the policy field is unused
-            // but we pick the indirect variant to stay consistent with how
-            // the manifest labels things.
-            cold_to_hot: ColdToHotPolicy::RewriteToIndirect,
+            cold_to_hot,
             strip_custom_sections: !args.keep_custom_sections,
         },
         ArchiveOptions {
@@ -235,34 +330,51 @@ fn run_archive(args: ArchiveArgs) -> Result<()> {
         },
     )?;
 
-    std::fs::write(&args.primary_out, &result.primary_wasm)?;
-    std::fs::write(&args.archive_out, &result.archive_bytes)?;
-    std::fs::write(
-        &args.manifest_out,
-        serde_json::to_string_pretty(&result.manifest)?,
-    )?;
+    ensure_parent_dirs(&[&primary_out, &archive_out, &manifest_out])?;
+    std::fs::write(&primary_out, &result.primary_wasm)?;
+    std::fs::write(&archive_out, &result.archive_bytes)?;
+    std::fs::write(&manifest_out, serde_json::to_string_pretty(&result.manifest)?)?;
 
-    println!(
-        "primary  -> {} ({} bytes, {} funcs)",
-        args.primary_out.display(),
-        result.manifest.primary.size_bytes,
-        result.manifest.primary.function_count,
-    );
-    println!(
-        "archive  -> {} ({} bytes, {} funcs; raw bodies {}B, stored {}B)",
-        args.archive_out.display(),
-        result.manifest.archive.size_bytes,
-        result.manifest.archive.function_count,
-        result.manifest.archive.raw_body_bytes,
-        result.manifest.archive.stored_body_bytes,
-    );
-    println!(
-        "manifest -> {} (table size {}, batch_size={}, brotli={})",
-        args.manifest_out.display(),
-        result.manifest.table_size,
-        result.manifest.batch_size,
-        result.manifest.per_function_brotli,
-    );
+    if args.json {
+        let out = serde_json::json!({
+            "mode": "archive",
+            "primary": result.manifest.primary,
+            "archive": result.manifest.archive,
+            "table_size": result.manifest.table_size,
+            "batch_size": result.manifest.batch_size,
+            "per_function_brotli": result.manifest.per_function_brotli,
+            "schema_version": result.manifest.schema_version,
+            "tool_version":   result.manifest.tool_version,
+            "paths": {
+                "primary":  primary_out,
+                "archive":  archive_out,
+                "manifest": manifest_out,
+            },
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "primary  -> {} ({} bytes, {} funcs)",
+            primary_out.display(),
+            result.manifest.primary.size_bytes,
+            result.manifest.primary.function_count,
+        );
+        println!(
+            "archive  -> {} ({} bytes, {} funcs; raw bodies {}B, stored {}B)",
+            archive_out.display(),
+            result.manifest.archive.size_bytes,
+            result.manifest.archive.function_count,
+            result.manifest.archive.raw_body_bytes,
+            result.manifest.archive.stored_body_bytes,
+        );
+        println!(
+            "manifest -> {} (table size {}, batch_size={}, brotli={})",
+            manifest_out.display(),
+            result.manifest.table_size,
+            result.manifest.batch_size,
+            result.manifest.per_function_brotli,
+        );
+    }
     Ok(())
 }
 
@@ -283,8 +395,8 @@ fn derive_cold_from_hot(
         .collect::<Result<_>>()?;
 
     let all_local = local_funcidxs(wasm_bytes)?;
+    // `Range<u32>: Iterator` directly — no intermediate `Vec`.
     let cold: Vec<ColdSelector> = all_local
-        .into_iter()
         .filter(|fid| !hot.contains(fid))
         .map(ColdSelector::FuncIndex)
         .collect();
@@ -308,32 +420,38 @@ struct PrepareArgs {
     input: PathBuf,
 
     /// Output instrumented wasm.
-    #[arg(short, long, default_value = "instrumented.wasm")]
+    #[arg(long, default_value = DEFAULT_PREPARE_OUT)]
     output: PathBuf,
 
     /// `bitmap` (default; in-wasm dedup, JS sees each fid at most once)
     /// or `every` (JS sees every entry; dedup is its problem).
-    #[arg(long, default_value = "bitmap")]
-    mode: String,
+    #[arg(long, value_enum, default_value_t = PrepareMode::Bitmap)]
+    mode: PrepareMode,
 
     /// Where to write the prepare manifest.
-    #[arg(long, default_value = "prepare-manifest.json")]
+    #[arg(long, default_value = DEFAULT_PREPARE_MANIFEST_OUT)]
     manifest_out: PathBuf,
 
     /// Also drop a JS host-client snippet next to the wasm.
-    #[arg(long, default_value = "prepare-client.js")]
+    #[arg(long, default_value = DEFAULT_PREPARE_CLIENT_JS_OUT)]
     client_js_out: PathBuf,
 
-    /// Default endpoint baked into the JS snippet.
-    #[arg(long, default_value = "http://127.0.0.1:9876/report")]
+    /// Default endpoint baked into the JS snippet. The collector listens
+    /// on [`DEFAULT_COLLECT_LISTEN`] by default, so leave this as-is
+    /// unless you're running a custom collector.
+    #[arg(long, default_value = DEFAULT_COLLECT_ENDPOINT)]
     default_endpoint: String,
+
+    /// Print a JSON summary on stdout instead of the human-readable one.
+    #[arg(long)]
+    json: bool,
 }
 
 fn run_prepare(args: PrepareArgs) -> Result<()> {
-    let mode: PrepareMode = args.mode.parse()?;
     let bytes =
         std::fs::read(&args.input).with_context(|| format!("read {}", args.input.display()))?;
-    let (wasm, manifest) = prepare_bytes(&bytes, mode)?;
+    let (wasm, manifest) = prepare_bytes(&bytes, args.mode)?;
+    ensure_parent_dirs(&[&args.output, &args.manifest_out, &args.client_js_out])?;
     std::fs::write(&args.output, &wasm)
         .with_context(|| format!("write {}", args.output.display()))?;
     std::fs::write(
@@ -342,20 +460,35 @@ fn run_prepare(args: PrepareArgs) -> Result<()> {
     )?;
     let snippet = host_client_js(&args.default_endpoint);
     std::fs::write(&args.client_js_out, snippet)?;
-    println!(
-        "instrumented -> {} ({} bytes, {} funcs touched)",
-        args.output.display(),
-        wasm.len(),
-        manifest.instrumented_funcs,
-    );
-    println!(
-        "manifest     -> {} (mode={}, bitmap_pages={}, bitmap_bytes={})",
-        args.manifest_out.display(),
-        manifest.mode,
-        manifest.bitmap_pages,
-        manifest.bitmap_bytes,
-    );
-    println!("client.js    -> {}", args.client_js_out.display());
+
+    if args.json {
+        let out = serde_json::json!({
+            "mode": "prepare",
+            "manifest": manifest,
+            "default_endpoint": args.default_endpoint,
+            "paths": {
+                "output":    args.output,
+                "manifest":  args.manifest_out,
+                "client_js": args.client_js_out,
+            },
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "instrumented -> {} ({} bytes, {} funcs touched)",
+            args.output.display(),
+            wasm.len(),
+            manifest.instrumented_funcs,
+        );
+        println!(
+            "manifest     -> {} (mode={}, bitmap_pages={}, bitmap_bytes={})",
+            args.manifest_out.display(),
+            manifest.mode,
+            manifest.bitmap_pages,
+            manifest.bitmap_bytes,
+        );
+        println!("client.js    -> {}", args.client_js_out.display());
+    }
     Ok(())
 }
 
@@ -367,15 +500,15 @@ fn run_prepare(args: PrepareArgs) -> Result<()> {
 struct CollectArgs {
     /// Listen address. The instrumented wasm should POST to
     /// http://<listen>/report with a Uint32Array body.
-    #[arg(long, default_value = "127.0.0.1:9876")]
+    #[arg(long, default_value = DEFAULT_COLLECT_LISTEN)]
     listen: String,
 
     /// Where to write the accumulated hot funcidx list (one fid per line).
-    #[arg(short, long, default_value = "hot-funcidx.txt")]
+    #[arg(long, default_value = DEFAULT_COLLECT_OUT)]
     out: PathBuf,
 
     /// Where to write the per-session summary on exit.
-    #[arg(long, default_value = "collect-summary.json")]
+    #[arg(long, default_value = DEFAULT_COLLECT_SUMMARY_OUT)]
     summary_out: PathBuf,
 
     /// Periodic flush interval in ms. 0 = only flush on /finalize / Ctrl-C.
@@ -387,8 +520,8 @@ struct CollectArgs {
     /// /report wire), `bitmap` packs one bit per fid. Binary formats are
     /// one-way — a subsequent `collect` run with the same `--out` will
     /// start empty.
-    #[arg(long, default_value = "text")]
-    format: String,
+    #[arg(long, value_enum, default_value_t = HotListFormat::Text)]
+    format: HotListFormat,
 
     /// Total number of local funcs in the wasm being profiled. Required
     /// for stable `--format bitmap` sizing (otherwise the bitmap shrinks
@@ -399,8 +532,7 @@ struct CollectArgs {
 }
 
 fn run_collect_cmd(args: CollectArgs) -> Result<()> {
-    let format: HotListFormat = args.format.parse()?;
-    if matches!(format, HotListFormat::Bitmap) && args.bitmap_total_funcs.is_none() {
+    if matches!(args.format, HotListFormat::Bitmap) && args.bitmap_total_funcs.is_none() {
         log::warn!(
             "--format bitmap without --bitmap-total-funcs; sizing to max(seen_fid)+1 (unstable)"
         );
@@ -410,12 +542,43 @@ fn run_collect_cmd(args: CollectArgs) -> Result<()> {
         out: args.out,
         summary_out: args.summary_out,
         flush_interval: Duration::from_millis(args.flush_interval_ms),
-        format,
+        format: args.format,
         bitmap_total_funcs: args.bitmap_total_funcs,
     })
 }
 
 // ---------------------------------------------------------------------------
+// shared helpers
+// ---------------------------------------------------------------------------
+
+/// If the user passed an explicit output path, honour it. Otherwise join
+/// the default filename onto `--output-dir` (if any), or fall back to
+/// the filename relative to CWD.
+fn resolve_out(
+    output_dir: &Option<PathBuf>,
+    explicit: Option<&PathBuf>,
+    default_name: &str,
+) -> PathBuf {
+    if let Some(p) = explicit {
+        return p.clone();
+    }
+    match output_dir {
+        Some(dir) => dir.join(default_name),
+        None => PathBuf::from(default_name),
+    }
+}
+
+fn ensure_parent_dirs(paths: &[&Path]) -> Result<()> {
+    for p in paths {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("create parent directory {}", parent.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();

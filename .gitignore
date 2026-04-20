@@ -9,6 +9,13 @@ runtime/dist
 runtime/coverage
 runtime/*.tsbuildinfo
 
+# stray top-level node_modules (created when vitest/tsc are accidentally run
+# from the repo root instead of runtime/)
+/node_modules
+
+# example script outputs
+examples/out/
+
 # OS / editors
 .DS_Store
 *.swp

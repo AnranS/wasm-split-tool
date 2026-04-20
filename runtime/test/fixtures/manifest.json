@@ -1,4 +1,6 @@
 {
+  "schema_version": 2,
+  "tool_version": "0.1.0",
   "primary": {
     "size_bytes": 313,
     "function_count": 6
@@ -19,9 +21,5 @@
       "table_index": 2
     }
   ],
-  "table_size": 4,
-  "primary_namespace": "primary",
-  "split_namespace": "wasm_split",
-  "wait_function": "wait",
-  "wait_global": "__wasm_split_waitTableId"
+  "table_size": 4
 }

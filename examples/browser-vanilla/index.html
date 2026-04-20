@@ -20,19 +20,22 @@
     <pre id="log"></pre>
 
     <script type="module">
-      import { WasmSplitLoader } from '../../dist/index.js';
+      import { WasmSplitLoader } from '../../runtime/dist/index.js';
 
       const log = (msg) => {
         document.getElementById('log').textContent += msg + '\n';
       };
 
       const loader = new WasmSplitLoader({
-        primary: '../../test/fixtures/primary.wasm',
-        secondary: '../../test/fixtures/secondary.wasm',
-        manifest: '../../test/fixtures/manifest.json',
+        primary: '../../runtime/test/fixtures/primary.wasm',
+        secondary: '../../runtime/test/fixtures/secondary.wasm',
+        manifest: '../../runtime/test/fixtures/manifest.json',
         strategy: 'eager',
-        onColdHit: (tid, ready) =>
-          log(`  [stub fired tid=${tid} ready=${ready}]`),
+        // `ev` is a discriminated union; in split mode it carries
+        // `secondaryReady`. Narrow on `ev.mode` if you mix in archive
+        // telemetry.
+        onColdHit: (ev) =>
+          log(`  [stub fired mode=${ev.mode} tid=${ev.tableId} ready=${ev.secondaryReady}]`),
       });
 
       const { exports, secondaryReady } = await loader.instantiate();

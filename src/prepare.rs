@@ -32,7 +32,8 @@ pub const REPORT_FN_NAME: &str = "report";
 /// Imported memory holding the per-fid hit bitmap (1 bit per fid).
 pub const BITMAP_MEM_NAME: &str = "bitmap";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[clap(rename_all = "kebab-case")]
 pub enum PrepareMode {
     /// In-wasm bitmap dedup; JS sees each fid at most once.
     Bitmap,

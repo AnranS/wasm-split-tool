@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>wasm-split · archive mode demo</title>
+    <style>
+      body { font-family: system-ui, sans-serif; padding: 24px; max-width: 840px; }
+      h1 { margin-bottom: 4px; }
+      .sub { color: #666; margin-top: 0; }
+      fieldset { margin: 16px 0; }
+      legend { font-weight: 600; }
+      button { padding: 8px 14px; margin: 4px 4px 4px 0; font: inherit; }
+      button[disabled] { opacity: 0.55; cursor: not-allowed; }
+      select { padding: 6px; font: inherit; }
+      pre { background: #111; color: #eee; padding: 12px;
+            border-radius: 4px; min-height: 160px; max-height: 420px;
+            overflow-y: auto; font-size: 13px; line-height: 1.5; }
+      .ok     { color: #7dd58d; }
+      .warn   { color: #e7c962; }
+      .err    { color: #f08a8a; }
+      .cold   { color: #86c4ff; }
+      .muted  { color: #888; }
+      label { display: inline-block; margin-right: 8px; }
+    </style>
+  </head>
+  <body>
+    <h1>wasm-split · archive mode demo</h1>
+    <p class="sub">
+      Loads <code>primary-archive.wasm</code> + <code>func_archive.bin</code>
+      with the <code>archive</code> option. Cold-function bodies are stored
+      inside the archive and compiled <em>on first call</em> as separate
+      <code>WebAssembly.Instance</code>s — exactly the wasmcode2 pattern.
+    </p>
+
+    <fieldset>
+      <legend>loader config</legend>
+      <label>
+        trampolineFill:
+        <select id="fill">
+          <option value="eager" selected>eager</option>
+          <option value="incremental">incremental</option>
+          <option value="manual">manual</option>
+        </select>
+      </label>
+      <button id="boot">instantiate</button>
+    </fieldset>
+
+    <fieldset id="call" disabled>
+      <legend>call cold functions</legend>
+      <button id="hot">call_hot(41)</button>
+      <button id="cold_a">call_cold_a(5)</button>
+      <button id="cold_b">call_cold_b(10)</button>
+      <button id="evict_a">evict batch owning slot 1</button>
+      <button id="fill_now" style="display:none">fillTableWithTrampolines()</button>
+    </fieldset>
+
+    <pre id="log"></pre>
+
+    <script type="module">
+      import { WasmSplitLoader } from '../../runtime/dist/index.js';
+
+      const logEl = document.getElementById('log');
+      const log = (msg, cls = '') => {
+        const line = document.createElement('div');
+        if (cls) line.className = cls;
+        line.textContent = msg;
+        logEl.appendChild(line);
+        logEl.scrollTop = logEl.scrollHeight;
+      };
+
+      // These fixtures ship with the runtime tests and work out of the box.
+      // When you've built your own archive via `wasm-split archive`, point
+      // these at the output directory.
+      const PRIMARY  = '../../runtime/test/fixtures/primary-archive.wasm';
+      const ARCHIVE  = '../../runtime/test/fixtures/func_archive.bin';
+      const MANIFEST = '../../runtime/test/fixtures/archive-manifest.json';
+
+      let state = null;
+
+      document.getElementById('boot').addEventListener('click', async () => {
+        if (state) { log('already instantiated', 'warn'); return; }
+        const trampolineFill = document.getElementById('fill').value;
+        log(`instantiating with trampolineFill=${trampolineFill}…`, 'muted');
+
+        try {
+          // The archive manifest must be a parsed object. Fetch + parse
+          // here rather than hand the URL to the loader — archive mode
+          // is fail-fast and would reject a URL in the constructor.
+          const manifest = await fetch(MANIFEST).then((r) => r.json());
+
+          const loader = new WasmSplitLoader({
+            primary: PRIMARY,
+            archive: {
+              source: ARCHIVE,
+              manifest,
+              trampolineFill,
+              // Our fixture archive is built with --no-compress for easy
+              // browser/node parity. For a brotli-compressed archive on
+              // iOS < 17, supply a sync decoder here, e.g.:
+              //   decompressBrotli: (bytes, size) => brotliDec.decode(bytes),
+            },
+            // `ev` is a discriminated union. Narrow on `ev.mode` if you
+            // need split-only / archive-only fields. In archive mode it
+            // carries `trampolinesReady` (the initial-fill flag).
+            onColdHit: (ev) =>
+              log(
+                `  [stub fired mode=${ev.mode} tid=${ev.tableId} ready=${ev.trampolinesReady}]`,
+                'cold',
+              ),
+          });
+
+          const t0 = performance.now();
+          const inst = await loader.instantiate();
+          const tMs = (performance.now() - t0).toFixed(1);
+          state = inst;
+
+          log(`instantiate() resolved in ${tMs} ms`, 'ok');
+          if (inst.archiveFillReport) {
+            const { modulesInstantiated, slotsFilled } = inst.archiveFillReport;
+            log(`  trampoline fill: ${modulesInstantiated} modules, ${slotsFilled} slots`);
+          } else {
+            log(`  no fill (trampolineFill=manual) — cold slots still trap on call`, 'warn');
+          }
+
+          document.getElementById('call').disabled = false;
+          document.getElementById('fill_now').style.display =
+            trampolineFill === 'manual' ? '' : 'none';
+        } catch (e) {
+          log(`instantiate() failed: ${e.message}`, 'err');
+        }
+      });
+
+      document.getElementById('hot').addEventListener('click', () => {
+        const r = state.exports.call_hot(41);
+        log(`call_hot(41) = ${r}`, 'ok');
+      });
+
+      document.getElementById('cold_a').addEventListener('click', () => {
+        log('-- call_cold_a(5) --', 'muted');
+        const t0 = performance.now();
+        try {
+          const r = state.exports.call_cold_a(5);
+          const tMs = (performance.now() - t0).toFixed(2);
+          log(`call_cold_a(5) = ${r}   (sync, ${tMs} ms)`, 'ok');
+        } catch (e) {
+          log(`call_cold_a threw: ${e.message}`, 'err');
+        }
+      });
+
+      document.getElementById('cold_b').addEventListener('click', () => {
+        log('-- call_cold_b(10) --', 'muted');
+        try {
+          const r = state.exports.call_cold_b(10);
+          log(`call_cold_b(10) = ${r}`, 'ok');
+        } catch (e) {
+          log(`call_cold_b threw: ${e.message}`, 'err');
+        }
+      });
+
+      document.getElementById('evict_a').addEventListener('click', () => {
+        const ok = state.archive.evictByTableIndex(1);
+        if (ok) {
+          log('evictByTableIndex(1): dropped batch, restored trampolines', 'warn');
+          log('  next call_cold_a / call_cold_b will re-trigger injection', 'muted');
+        } else {
+          log('evictByTableIndex(1): nothing to evict (batch not live)', 'muted');
+        }
+      });
+
+      document.getElementById('fill_now').addEventListener('click', async () => {
+        const report = await state.archive.fillTableWithTrampolines();
+        log(`fillTableWithTrampolines: +${report.modulesInstantiated} modules, ${report.slotsFilled} slots`, 'ok');
+      });
+    </script>
+  </body>
+</html>

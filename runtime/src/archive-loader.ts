@@ -111,6 +111,14 @@ export interface WasmArchiveLoaderOptions {
    * while diagnosing a specific slot).
    */
   batchSize?: number;
+  /**
+   * Optional body-module imports. Required when the archive's embedded
+   * Import section references host symbols (e.g. `env.*` for emscripten
+   * / Unity) that the default minimum doesn't cover. When omitted the
+   * loader builds a minimum import object that covers
+   * `{ primary: { table }, wasm_split: { waitTableId, wait (no-op) } }`.
+   */
+  bodyImports?: WebAssembly.Imports;
 }
 
 /**
@@ -159,11 +167,16 @@ export class WasmArchiveLoader {
    */
   private batchRefCount = new Map<number, Set<number>>();
 
+  private readonly bodyImports: WebAssembly.Imports | undefined;
+  private readonly userSuppliedBrotli: boolean;
+
   constructor(private readonly opts: WasmArchiveLoaderOptions) {
     this.naming = opts.naming ?? DEFAULT_NAMING;
     this.bindings = opts.bindings;
+    this.userSuppliedBrotli = !!opts.decompressBrotli;
     this.decompressBrotli = opts.decompressBrotli ?? defaultBrotliDecompressor();
     this.batchSizeOverride = opts.batchSize;
+    this.bodyImports = opts.bodyImports;
   }
 
   /** Parse the archive. Idempotent — safe to call twice. */
@@ -180,6 +193,25 @@ export class WasmArchiveLoader {
         this.typeToSlots.set(entry.typeIndex, slots);
       }
       slots.push(entry.tableIndex);
+    }
+
+    // If the archive demands Brotli but the host left us with the built-in
+    // async fallback, that silently breaks `injectByTableIndexSync` — which
+    // is the path the trampoline uses. Warn once so people actually notice
+    // before ship: `DecompressionStream('br')` exists on iOS 17+ but is
+    // fundamentally async, and iOS < 17 will throw outright.
+    if (
+      (this.archive.flags & ArchiveFlags.BROTLI_PER_FUNCTION) !== 0 &&
+      !this.userSuppliedBrotli &&
+      !hasSyncBrotliGlobal()
+    ) {
+      warnOnce(
+        'wasm-split archive: Brotli-compressed archive but no synchronous ' +
+          '`decompressBrotli` supplied. The built-in fallback is async, which ' +
+          'will break the trampoline inject path (synchronous by construction). ' +
+          'Pass `decompressBrotli` or install a sync decoder on ' +
+          'globalThis.wasmSplitBrotliDecompress — see README.',
+      );
     }
   }
 
@@ -432,19 +464,10 @@ export class WasmArchiveLoader {
     // built) include a wait function import. Exposing a no-op keeps
     // the linker happy.
     //
-    // Memory / table / globals under `primary` come straight from the
-    // wrapped primary instance. The host passes those in via
-    // `bindings` so we don't need to hold a reference to the primary
-    // WebAssembly.Instance here.
-    const memory = this.bindings.table.constructor === WebAssembly.Table
-      ? undefined
-      : undefined; // silence unused-check; memory flows in via extraImports
-    void memory;
-
-    const host = this.opts as WasmArchiveLoaderOptions & {
-      bodyImports?: WebAssembly.Imports;
-    };
-    if (host.bodyImports) return host.bodyImports;
+    // If the host supplied a complete `bodyImports`, trust it verbatim —
+    // that's the escape hatch for emscripten / Unity hosts whose
+    // archives reference `env.*`.
+    if (this.bodyImports) return this.bodyImports;
 
     return {
       [this.naming.splitNamespace]: {
@@ -463,20 +486,6 @@ export class WasmArchiveLoader {
         [this.naming.tableName]: this.bindings.table,
       },
     };
-  }
-
-  /**
-   * Lets the caller supply a custom import object to body modules —
-   * typically needed because the archive's verbatim Import section
-   * also references `env.*` (emscripten / Unity) or `primary.memory`
-   * / `primary.__global_N` imports that the loader alone can't supply.
-   *
-   * The expected value is a fully-prepared `WebAssembly.Imports` with
-   * the same shape a `secondary.wasm` instantiation would use.
-   */
-  setBodyImports(imports: WebAssembly.Imports): void {
-    (this.opts as WasmArchiveLoaderOptions & { bodyImports?: WebAssembly.Imports })
-      .bodyImports = imports;
   }
 
   private async readBody(entry: ArchiveEntry): Promise<Uint8Array> {
@@ -550,6 +559,26 @@ function defaultBrotliDecompressor(): BrotliDecompressor {
         "pass `decompressBrotli` or install a sync decoder on globalThis.wasmSplitBrotliDecompress",
     );
   };
+}
+
+function hasSyncBrotliGlobal(): boolean {
+  return (
+    typeof (
+      globalThis as unknown as {
+        wasmSplitBrotliDecompress?: unknown;
+      }
+    ).wasmSplitBrotliDecompress === 'function'
+  );
+}
+
+const WARN_SEEN = new Set<string>();
+function warnOnce(msg: string): void {
+  if (WARN_SEEN.has(msg)) return;
+  WARN_SEEN.add(msg);
+  // eslint-disable-next-line no-console
+  if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+    console.warn(msg);
+  }
 }
 
 function yieldToEventLoop(): Promise<void> {

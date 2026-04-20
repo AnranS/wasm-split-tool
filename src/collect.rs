@@ -30,13 +30,15 @@ use tiny_http::{Method, Response, Server};
 /// format internally. We don't claim byte-for-byte compat with any specific
 /// engine's private format here; if you need that, read the binary bitmap
 /// and post-process it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+#[clap(rename_all = "kebab-case")]
 pub enum HotListFormat {
     /// One decimal funcidx per line, with a leading `# ...` comment.
     #[default]
     Text,
     /// Raw little-endian `u32` sequence, sorted ascending. Length = 4 *
     /// unique_fids bytes. Matches the wire format used on /report.
+    #[clap(alias = "u32le", alias = "bin")]
     U32Le,
     /// 1-bit-per-fid packed bitmap. Byte 0 bit 0 = fid 0, byte 0 bit 1 =
     /// fid 1, .... Size is `ceil(max_fid + 1, 8) / 8` bytes unless

@@ -24,7 +24,7 @@ fn split_cfg() -> SplitConfig {
         ],
         // Archive mode does its own rewrite; cold_to_hot is only read by
         // the traditional secondary builder.
-        cold_to_hot: ColdToHotPolicy::RewriteToIndirect,
+        cold_to_hot: ColdToHotPolicy::Rewrite,
         strip_custom_sections: false,
     }
 }

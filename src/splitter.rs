@@ -6,10 +6,14 @@ use std::path::Path;
 
 use crate::analyze::{collect_hot_promotions, resolve_cold_set, ColdInfo, MissingTablePolicy};
 use crate::archive_builder::{self, ArchiveOptions};
+use crate::{SCHEMA_VERSION, TOOL_VERSION};
 
 /// JS-visible namespace primary uses to expose its shared instance state.
+/// This is a protocol constant — the Rust builder and the TS loader both
+/// bake it in; changing it is a schema-breaking change (bump [`SCHEMA_VERSION`]).
 pub const PRIMARY_NS: &str = "primary";
-/// JS-visible namespace for the wait trampoline machinery.
+/// JS-visible namespace for the wait trampoline machinery. Same rules as
+/// [`PRIMARY_NS`].
 pub const SPLIT_NS: &str = "wasm_split";
 /// Name of the imported wait function (provided by the JS loader).
 pub const WAIT_FN_NAME: &str = "wait";
@@ -54,7 +58,7 @@ impl Default for SplitConfig {
     fn default() -> Self {
         Self {
             cold_functions: Vec::new(),
-            cold_to_hot: crate::secondary::ColdToHotPolicy::RewriteToIndirect,
+            cold_to_hot: crate::secondary::ColdToHotPolicy::Rewrite,
             strip_custom_sections: true,
         }
     }
@@ -79,17 +83,20 @@ pub struct SplitEntry {
     pub table_index: u32,
 }
 
+/// On-disk `split-manifest.json`. Every loader should pin itself to a
+/// known [`SCHEMA_VERSION`] and refuse manifests it wasn't built for.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Manifest {
+    /// See [`SCHEMA_VERSION`]. Always written by this crate; a missing
+    /// value on read means the manifest predates v2.
+    pub schema_version: u32,
+    /// Cargo package version that produced this manifest. Diagnostic only.
+    pub tool_version: String,
     pub primary: ModuleInfo,
     pub secondary: ModuleInfo,
     pub split_functions: Vec<SplitEntry>,
     /// Initial / maximum size of the shared function table.
     pub table_size: u32,
-    pub primary_namespace: String,
-    pub split_namespace: String,
-    pub wait_function: String,
-    pub wait_global: String,
 }
 
 #[derive(Debug)]
@@ -112,8 +119,8 @@ pub fn split_bytes(bytes: &[u8], config: &SplitConfig) -> Result<SplitResult> {
     use std::time::Instant;
 
     let missing_policy = match config.cold_to_hot {
-        crate::secondary::ColdToHotPolicy::Reject => MissingTablePolicy::Reject,
-        crate::secondary::ColdToHotPolicy::RewriteToIndirect => MissingTablePolicy::Promote,
+        crate::secondary::ColdToHotPolicy::Strict => MissingTablePolicy::Reject,
+        crate::secondary::ColdToHotPolicy::Rewrite => MissingTablePolicy::Promote,
     };
 
     let t0 = Instant::now();
@@ -286,17 +293,17 @@ pub struct ArchiveModuleInfo {
     pub stored_body_bytes: usize,
 }
 
+/// On-disk `archive-manifest.json`. Companion to `func_archive.bin`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ArchiveManifest {
+    /// See [`SCHEMA_VERSION`].
+    pub schema_version: u32,
+    /// Cargo package version that produced this manifest.
+    pub tool_version: String,
     pub primary: ModuleInfo,
     pub archive: ArchiveModuleInfo,
     pub split_functions: Vec<SplitEntry>,
     pub table_size: u32,
-    pub primary_namespace: String,
-    pub split_namespace: String,
-    /// Only `wait_global` is relevant in archive mode — the wait
-    /// *function* lives in each trampoline micro-module, not in primary.
-    pub wait_global: String,
     /// True if every body in the archive is independently Brotli-compressed.
     pub per_function_brotli: bool,
     /// Entries per batch (0 = no batching). Mirrors
@@ -457,6 +464,8 @@ pub fn split_archive_bytes(
         .collect();
 
     let manifest = ArchiveManifest {
+        schema_version: SCHEMA_VERSION,
+        tool_version: TOOL_VERSION.to_string(),
         primary: ModuleInfo {
             size_bytes: primary.wasm.len(),
             function_count: primary.original_local_funcs - primary.cold.ordered.len(),
@@ -469,9 +478,6 @@ pub fn split_archive_bytes(
         },
         split_functions,
         table_size: primary.hot_promos.table_initial_new as u32,
-        primary_namespace: PRIMARY_NS.to_string(),
-        split_namespace: SPLIT_NS.to_string(),
-        wait_global: WAIT_GLOBAL_NAME.to_string(),
         per_function_brotli: opts.per_function_brotli,
         batch_size: opts.batch_size,
     };
@@ -513,6 +519,8 @@ fn build_manifest(
         .collect();
 
     Manifest {
+        schema_version: SCHEMA_VERSION,
+        tool_version: TOOL_VERSION.to_string(),
         primary: ModuleInfo {
             size_bytes: primary_wasm.len(),
             function_count: original_local_funcs - cold.ordered.len(),
@@ -523,10 +531,6 @@ fn build_manifest(
         },
         split_functions,
         table_size: hot_promos.table_initial_new as u32,
-        primary_namespace: PRIMARY_NS.to_string(),
-        split_namespace: SPLIT_NS.to_string(),
-        wait_function: WAIT_FN_NAME.to_string(),
-        wait_global: WAIT_GLOBAL_NAME.to_string(),
     }
 }
 

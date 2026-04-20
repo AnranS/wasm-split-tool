@@ -19,12 +19,12 @@ use crate::splitter::{PRIMARY_NS, SPLIT_NS, WAIT_GLOBAL_NAME};
 pub enum ColdToHotPolicy {
     /// Refuse to build if any cold function directly calls a hot internal.
     /// (Useful as a correctness check on small / carefully-authored inputs.)
-    Reject,
+    Strict,
     /// Rewrite every such `call $hot` into
     /// `i32.const <tableidx_of_$hot>; call_indirect (type_of $hot)` so the
     /// call resolves through the shared table at runtime. This matches what
     /// WeChat's splitter does on real Unity builds.
-    RewriteToIndirect,
+    Rewrite,
 }
 
 pub fn build(
@@ -55,10 +55,10 @@ pub fn build(
 
     // 1. Decide what to do about cold -> hot direct calls.
     match policy {
-        ColdToHotPolicy::Reject => {
+        ColdToHotPolicy::Strict => {
             validate_no_cold_to_hot_calls(&module, &cold_resolved, &cold_set)?;
         }
-        ColdToHotPolicy::RewriteToIndirect => {
+        ColdToHotPolicy::Rewrite => {
             let rewritten = rewrite_cold_to_hot_calls(
                 &mut module,
                 &cold_resolved,

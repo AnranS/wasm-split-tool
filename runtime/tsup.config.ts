@@ -4,6 +4,7 @@ export default defineConfig({
   entry: {
     index: 'src/index.ts',
     prepare: 'src/prepare.ts',
+    internals: 'src/internals.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,

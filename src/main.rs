@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use wasm_split::{
     collect::{run as run_collect, CollectConfig, HotListFormat},
-    host_client_js, local_funcidxs, prepare_bytes, split, ColdSelector, ColdToHotPolicy,
-    PrepareMode, SplitConfig,
+    host_client_js, local_funcidxs, prepare_bytes, split, split_archive, ArchiveOptions,
+    ColdSelector, ColdToHotPolicy, PrepareMode, SplitConfig,
 };
 
 #[derive(Parser)]
@@ -26,6 +26,12 @@ enum Cmd {
     /// Split a wasm into primary + secondary, given a cold list (or its
     /// inverse via --hot-list).
     Split(SplitArgs),
+    /// Split into primary + a wasmcode2-style function archive. The
+    /// archive replaces `secondary.wasm` for memory-constrained hosts
+    /// (notably iOS WKWebView): the runtime instantiates a micro
+    /// wasm module per function on first call, so the JIT never
+    /// compiles the whole cold set at once.
+    Archive(ArchiveArgs),
     /// Instrument a wasm so every local function reports its funcidx to a
     /// host JS callback, for use with `wasm-split collect`.
     Prepare(PrepareArgs),
@@ -149,6 +155,115 @@ fn parse_split_list_entry(raw: &str) -> Result<ColdSelector> {
         return Ok(ColdSelector::FuncIndex(idx));
     }
     Ok(ColdSelector::Name(s.to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// archive
+// ---------------------------------------------------------------------------
+
+#[derive(Parser)]
+struct ArchiveArgs {
+    /// Input wasm module.
+    #[arg(short, long)]
+    input: PathBuf,
+
+    /// File listing cold functions (one funcidx or name per line). Mutually
+    /// exclusive with --hot-list.
+    #[arg(short = 'l', long, conflicts_with = "hot_list")]
+    split_list: Option<PathBuf>,
+
+    /// File listing hot functions (funcidx per line). Cold = all - hot.
+    #[arg(long, conflicts_with = "split_list")]
+    hot_list: Option<PathBuf>,
+
+    #[arg(long, default_value = "primary.wasm")]
+    primary_out: PathBuf,
+    #[arg(long, default_value = "func_archive.bin")]
+    archive_out: PathBuf,
+    #[arg(long, default_value = "archive-manifest.json")]
+    manifest_out: PathBuf,
+
+    /// Disable per-function Brotli compression. Makes the archive ~2×
+    /// larger but skips decompression on the host.
+    #[arg(long)]
+    no_compress: bool,
+
+    /// Brotli compression quality 0..=11. Higher = smaller, slower.
+    #[arg(long, default_value_t = 6)]
+    brotli_quality: u32,
+
+    /// Entries per batch: one `WebAssembly.Instance` owns this many
+    /// cold bodies. Lower values cut the amount of cold code compiled
+    /// per first-call but inflate per-instance JIT metadata overhead.
+    /// 0 disables batching.
+    #[arg(long, default_value_t = 32)]
+    batch_size: u32,
+
+    /// Keep custom sections (name, producers, ...) in the primary.
+    #[arg(long)]
+    keep_custom_sections: bool,
+}
+
+fn run_archive(args: ArchiveArgs) -> Result<()> {
+    if args.brotli_quality > 11 {
+        bail!("--brotli-quality must be in 0..=11 (got {})", args.brotli_quality);
+    }
+    let bytes =
+        std::fs::read(&args.input).with_context(|| format!("read {}", args.input.display()))?;
+
+    let cold_functions: Vec<ColdSelector> = match (&args.split_list, &args.hot_list) {
+        (Some(p), None) => parse_cold_list(p)?,
+        (None, Some(p)) => derive_cold_from_hot(p, &bytes)?,
+        (None, None) => bail!("either --split-list or --hot-list is required"),
+        (Some(_), Some(_)) => unreachable!("clap conflicts_with should prevent this"),
+    };
+
+    let result = split_archive(
+        &args.input,
+        &SplitConfig {
+            cold_functions,
+            // Archive mode does its own rewrite; the policy field is unused
+            // but we pick the indirect variant to stay consistent with how
+            // the manifest labels things.
+            cold_to_hot: ColdToHotPolicy::RewriteToIndirect,
+            strip_custom_sections: !args.keep_custom_sections,
+        },
+        ArchiveOptions {
+            per_function_brotli: !args.no_compress,
+            brotli_quality: args.brotli_quality,
+            batch_size: args.batch_size,
+        },
+    )?;
+
+    std::fs::write(&args.primary_out, &result.primary_wasm)?;
+    std::fs::write(&args.archive_out, &result.archive_bytes)?;
+    std::fs::write(
+        &args.manifest_out,
+        serde_json::to_string_pretty(&result.manifest)?,
+    )?;
+
+    println!(
+        "primary  -> {} ({} bytes, {} funcs)",
+        args.primary_out.display(),
+        result.manifest.primary.size_bytes,
+        result.manifest.primary.function_count,
+    );
+    println!(
+        "archive  -> {} ({} bytes, {} funcs; raw bodies {}B, stored {}B)",
+        args.archive_out.display(),
+        result.manifest.archive.size_bytes,
+        result.manifest.archive.function_count,
+        result.manifest.archive.raw_body_bytes,
+        result.manifest.archive.stored_body_bytes,
+    );
+    println!(
+        "manifest -> {} (table size {}, batch_size={}, brotli={})",
+        args.manifest_out.display(),
+        result.manifest.table_size,
+        result.manifest.batch_size,
+        result.manifest.per_function_brotli,
+    );
+    Ok(())
 }
 
 fn derive_cold_from_hot(
@@ -307,6 +422,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Split(a) => run_split(a),
+        Cmd::Archive(a) => run_archive(a),
         Cmd::Prepare(a) => run_prepare(a),
         Cmd::Collect(a) => run_collect_cmd(a),
     }

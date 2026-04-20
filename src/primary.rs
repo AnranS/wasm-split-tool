@@ -49,6 +49,76 @@ pub fn build(
     Ok(module.emit_wasm())
 }
 
+/// Archive-mode primary: same shape as [`build`] but each stub skips
+/// the `wasm_split.wait` call. In archive mode the wait trampoline is
+/// installed *per table slot* (inside each micro-module) instead of
+/// being driven from primary, so primary only needs to set
+/// `$waitTableId` and issue the indirect call — the trampoline sitting
+/// in the shared table will pick up the rest.
+pub fn build_archive(
+    mut module: Module,
+    cold: &ColdInfo,
+    hot_promos: &HotPromotions,
+) -> Result<Vec<u8>> {
+    let cold_resolved = resolve_in_module(&module, cold)?;
+    let table_id = lookup_table_id(&module)?;
+
+    export_shared_state(&mut module, table_id);
+
+    // No `wait` function import in archive mode — trampolines call
+    // `wait(-1)` themselves from inside their own micro-modules.
+    let wait_global = import_wait_global(&mut module);
+
+    for (name, fid) in &cold_resolved {
+        let table_index = cold.table_index[name];
+        replace_with_archive_stub(&mut module, *fid, table_id, table_index, wait_global);
+    }
+
+    let final_table_size = hot_promos.table_initial_new;
+    if final_table_size > cold.table_initial_original {
+        grow_table(&mut module, table_id, final_table_size);
+        emit_promotion_elem_segments(
+            &mut module,
+            table_id,
+            cold,
+            &cold_resolved,
+            hot_promos,
+        );
+    }
+
+    Ok(module.emit_wasm())
+}
+
+fn replace_with_archive_stub(
+    module: &mut Module,
+    fid: FunctionId,
+    table_id: TableId,
+    table_index: u32,
+    wait_global: GlobalId,
+) {
+    let type_id = module.funcs.get(fid).ty();
+    let (params, results): (Vec<ValType>, Vec<ValType>) = {
+        let ty = module.types.get(type_id);
+        (ty.params().to_vec(), ty.results().to_vec())
+    };
+    let table_index = table_index as i32;
+
+    let mut builder = FunctionBuilder::new(&mut module.types, &params, &results);
+    let arg_locals: Vec<_> = params.iter().map(|t| module.locals.add(*t)).collect();
+
+    let mut body = builder.func_body();
+    // args..; i32.const tidx; global.set $waitTableId; i32.const tidx; call_indirect
+    for &local in &arg_locals {
+        body.local_get(local);
+    }
+    body.i32_const(table_index).global_set(wait_global);
+    body.i32_const(table_index)
+        .call_indirect(type_id, table_id);
+
+    let new_local = builder.local_func(arg_locals);
+    module.funcs.get_mut(fid).kind = FunctionKind::Local(new_local);
+}
+
 fn grow_table(module: &mut Module, table_id: TableId, new_initial: u64) {
     let table = module.tables.get_mut(table_id);
     if table.initial < new_initial {

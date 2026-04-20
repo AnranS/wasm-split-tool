@@ -13,16 +13,21 @@
 //! See `crate::splitter::split` for the entry point.
 
 pub mod analyze;
+pub mod archive;
+pub mod archive_builder;
 pub mod collect;
 pub mod prepare;
 pub mod primary;
 pub mod secondary;
 pub mod splitter;
 
-pub use prepare::{prepare_bytes, host_client_js, PrepareManifest, PrepareMode};
+pub use archive::{Archive, ArchiveEntry, CompactTypeSig};
+pub use archive_builder::ArchiveOptions;
+pub use prepare::{host_client_js, prepare_bytes, PrepareManifest, PrepareMode};
 pub use secondary::ColdToHotPolicy;
 pub use splitter::{
-    split, split_bytes, ColdSelector, Manifest, ModuleInfo, SplitConfig, SplitEntry, SplitResult,
+    split, split_archive, split_archive_bytes, split_bytes, ArchiveManifest, ArchiveResult,
+    ColdSelector, Manifest, ModuleInfo, SplitConfig, SplitEntry, SplitResult,
 };
 
 /// Read a wasm and emit the set of local funcidxs it contains, in the

@@ -5,7 +5,7 @@
 > wasm at boot, stream the rest in the background.
 
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![rust 2021](https://img.shields.io/badge/rust-2021-orange.svg)](./Cargo.toml)
+[![rust 1.85+](https://img.shields.io/badge/rust-1.85%2B%20%7C%20edition%202024-orange.svg)](./Cargo.toml)
 [![tests](https://img.shields.io/badge/tests-13%20rust%20%2B%2011%20ts-brightgreen)](#testing)
 
 This is a Rust re-implementation of the WebAssembly code-splitting trick
@@ -148,7 +148,7 @@ cd runtime && npm install && npm run build
 
 Minimum toolchain:
 
-- Rust 1.78+ (edition 2021)
+- Rust 1.85+ (edition 2024; matches the `rust-version` field in `Cargo.toml`)
 - Node 18+ (only if you're using the runtime package)
 
 ## Quick start (manual split list)

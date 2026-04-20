@@ -1,23 +1,24 @@
 [package]
 name = "wasm-split"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.85"
 description = "WeChat-style WebAssembly module splitter (cold-function lazy loading)"
 license = "MIT"
 
 [dependencies]
-walrus = "0.23"
-wasmparser = "0.214"
-clap = { version = "4", features = ["derive"] }
-anyhow = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+walrus = "0.26"
+wasmparser = "0.247"
+clap = { version = "4.6", features = ["derive"] }
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 log = "0.4"
 env_logger = "0.11"
 tiny_http = "0.12"
-ctrlc = "3"
+ctrlc = "3.5"
 
 [dev-dependencies]
-wat = "1"
-wasmprinter = "0.2"
-wasmi = "0.40"
+wat = "1.247"
+wasmprinter = "0.247"
+wasmi = "1.0"

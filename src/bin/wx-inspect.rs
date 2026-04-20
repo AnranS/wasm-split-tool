@@ -87,11 +87,11 @@ fn analyze(wasm_bytes: &[u8]) -> Result<ModuleStats> {
     for payload in WpParser::new(0).parse_all(wasm_bytes) {
         match payload? {
             Payload::ImportSection(reader) => {
-                for import in reader {
+                for import in reader.into_imports() {
                     let import = import?;
                     use wasmparser::TypeRef::*;
                     match import.ty {
-                        Func(_) => stats.imported_func_count += 1,
+                        Func(_) | FuncExact(_) => stats.imported_func_count += 1,
                         Memory(_) => stats.import_memory = true,
                         Table(_) => stats.import_table = true,
                         _ => {}

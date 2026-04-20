@@ -74,10 +74,9 @@ fn split_demo_and_run() {
         })
         .unwrap();
 
-    let primary_pre = linker
-        .instantiate(&mut store, &primary_mod)
+    let primary = linker
+        .instantiate_and_start(&mut store, &primary_mod)
         .expect("primary instantiates");
-    let primary = primary_pre.start(&mut store).expect("primary starts");
 
     // Hot functions must still work without ever invoking the trampoline.
     let call_hot = primary
@@ -135,9 +134,7 @@ fn split_demo_and_run() {
 
     // Instantiate secondary; its active elem segments overwrite slots 1 and 2.
     let _secondary = linker2
-        .instantiate(&mut store, &secondary_mod)
-        .unwrap()
-        .start(&mut store)
+        .instantiate_and_start(&mut store, &secondary_mod)
         .unwrap();
 
     let real_at_1 = table.get(&store, 1).unwrap();
@@ -285,9 +282,7 @@ fn splits_by_funcidx_on_stripped_wasm() {
         .unwrap();
 
     let primary = linker
-        .instantiate(&mut store, &primary_mod)
-        .unwrap()
-        .start(&mut store)
+        .instantiate_and_start(&mut store, &primary_mod)
         .unwrap();
     let memory: Memory = primary.get_memory(&store, "memory").unwrap();
     let table: Table = primary.get_table(&store, "table").unwrap();
@@ -310,9 +305,7 @@ fn splits_by_funcidx_on_stripped_wasm() {
     }
 
     linker2
-        .instantiate(&mut store, &secondary_mod)
-        .unwrap()
-        .start(&mut store)
+        .instantiate_and_start(&mut store, &secondary_mod)
         .unwrap();
 
     let call_cold_a = primary

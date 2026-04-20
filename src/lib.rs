@@ -36,9 +36,15 @@ pub fn local_funcidxs(bytes: &[u8]) -> anyhow::Result<Vec<u32>> {
     for payload in Parser::new(0).parse_all(bytes) {
         match payload? {
             Payload::ImportSection(reader) => {
-                for imp in reader {
+                // wasmparser ≥ 0.245 groups imports (single / compact1 /
+                // compact2); `into_imports()` flattens them back to the
+                // classic per-import iteration.
+                for imp in reader.into_imports() {
                     let imp = imp?;
-                    if matches!(imp.ty, wasmparser::TypeRef::Func(_)) {
+                    if matches!(
+                        imp.ty,
+                        wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
+                    ) {
                         imported_funcs += 1;
                     }
                 }

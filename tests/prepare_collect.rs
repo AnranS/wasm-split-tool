@@ -73,7 +73,7 @@ fn instantiate_with_bitmap(
     if bitmap_pages > 0 {
         let bitmap = Memory::new(
             &mut store,
-            MemoryType::new(bitmap_pages, Some(bitmap_pages)).unwrap(),
+            MemoryType::new(bitmap_pages, Some(bitmap_pages)),
         )
         .unwrap();
         linker
@@ -82,9 +82,7 @@ fn instantiate_with_bitmap(
     }
 
     let inst = linker
-        .instantiate(&mut store, &module)
-        .unwrap()
-        .start(&mut store)
+        .instantiate_and_start(&mut store, &module)
         .unwrap();
     (engine, store, inst, reports)
 }

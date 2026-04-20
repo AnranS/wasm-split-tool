@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>wasm-split runtime demo</title>
+    <style>
+      body { font-family: system-ui, sans-serif; padding: 24px; max-width: 720px; }
+      button { padding: 8px 16px; margin-right: 8px; }
+      pre { background: #f4f4f4; padding: 12px; border-radius: 4px; }
+    </style>
+  </head>
+  <body>
+    <h1>wasm-split runtime demo</h1>
+    <p>
+      Hot path is callable immediately; cold path is gated on
+      <code>secondaryReady</code>.
+    </p>
+    <button id="hot">call hot</button>
+    <button id="cold" disabled>call cold (waiting...)</button>
+    <pre id="log"></pre>
+
+    <script type="module">
+      import { WasmSplitLoader } from '../../dist/index.js';
+
+      const log = (msg) => {
+        document.getElementById('log').textContent += msg + '\n';
+      };
+
+      const loader = new WasmSplitLoader({
+        primary: '../../test/fixtures/primary.wasm',
+        secondary: '../../test/fixtures/secondary.wasm',
+        manifest: '../../test/fixtures/manifest.json',
+        strategy: 'eager',
+        onColdHit: (tid, ready) =>
+          log(`  [stub fired tid=${tid} ready=${ready}]`),
+      });
+
+      const { exports, secondaryReady } = await loader.instantiate();
+      log(`primary ready (${Object.keys(exports).length} exports)`);
+
+      document.getElementById('hot').onclick = () => {
+        log(`call_hot(41) = ${exports.call_hot(41)}`);
+      };
+
+      await secondaryReady;
+      log('secondary ready');
+      const coldBtn = document.getElementById('cold');
+      coldBtn.disabled = false;
+      coldBtn.textContent = 'call cold';
+      coldBtn.onclick = () => {
+        log(`call_cold_a(5) = ${exports.call_cold_a(5)}`);
+        log(`call_cold_b(10) = ${exports.call_cold_b(10)}`);
+      };
+    </script>
+  </body>
+</html>

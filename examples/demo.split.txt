@@ -1,0 +1,15 @@
+# Cold functions for the demo module.
+#
+# Each non-comment line is either:
+#   - a decimal or 0x-hex function index (canonical, works on stripped wasm)
+#   - a function name from the name section (convenience)
+#
+# The demo layout is:
+#   funcidx 0 = $hot
+#   funcidx 1 = $cold_a
+#   funcidx 2 = $cold_b
+#   funcidx 3 = $hot2
+#
+# You can mix the two forms; this file relies on names for readability:
+cold_a
+cold_b

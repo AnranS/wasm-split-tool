@@ -1,0 +1,27 @@
+{
+  "primary": {
+    "size_bytes": 313,
+    "function_count": 6
+  },
+  "secondary": {
+    "size_bytes": 138,
+    "function_count": 2
+  },
+  "split_functions": [
+    {
+      "label": "#1",
+      "func_index": 1,
+      "table_index": 1
+    },
+    {
+      "label": "#2",
+      "func_index": 2,
+      "table_index": 2
+    }
+  ],
+  "table_size": 4,
+  "primary_namespace": "primary",
+  "split_namespace": "wasm_split",
+  "wait_function": "wait",
+  "wait_global": "__wasm_split_waitTableId"
+}

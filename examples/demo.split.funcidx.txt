@@ -1,0 +1,5 @@
+# Same split list as demo.split.txt, but expressed as function indices.
+# This is the form you'd get from a profile-driven pipeline (and it keeps
+# working after `wasm-opt --strip-debug` or similar drops the name section).
+1
+2

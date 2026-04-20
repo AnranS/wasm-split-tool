@@ -1,0 +1,54 @@
+//! WeChat-style WebAssembly module splitter.
+//!
+//! Splits a single `.wasm` into:
+//! - `primary.wasm`  — the eagerly-loaded "hot" module. Cold functions are
+//!   replaced by *trampoline stubs* that signal a JS host and re-issue the
+//!   call indirectly through a shared Table.
+//! - `secondary.wasm` — the lazily-loaded "cold" module. It imports the
+//!   shared Memory / Table / Globals from the primary module and contains
+//!   the real function bodies. Its element segment overwrites the table
+//!   slots of the cold functions, so a subsequent `call_indirect` lands on
+//!   the real implementation.
+//!
+//! See `crate::splitter::split` for the entry point.
+
+pub mod analyze;
+pub mod collect;
+pub mod prepare;
+pub mod primary;
+pub mod secondary;
+pub mod splitter;
+
+pub use prepare::{prepare_bytes, host_client_js, PrepareManifest, PrepareMode};
+pub use secondary::ColdToHotPolicy;
+pub use splitter::{
+    split, split_bytes, ColdSelector, Manifest, ModuleInfo, SplitConfig, SplitEntry, SplitResult,
+};
+
+/// Read a wasm and emit the set of local funcidxs it contains, in the
+/// canonical `imports first, then locals` order. Useful for inverting a
+/// hot list (cold = all_local - hot) and for drift-checking that a hot
+/// list still matches a particular wasm build.
+pub fn local_funcidxs(bytes: &[u8]) -> anyhow::Result<Vec<u32>> {
+    use wasmparser::{Parser, Payload};
+    let mut imported_funcs = 0u32;
+    let mut total_funcs = 0u32;
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload? {
+            Payload::ImportSection(reader) => {
+                for imp in reader {
+                    let imp = imp?;
+                    if matches!(imp.ty, wasmparser::TypeRef::Func(_)) {
+                        imported_funcs += 1;
+                    }
+                }
+                total_funcs = imported_funcs;
+            }
+            Payload::FunctionSection(reader) => {
+                total_funcs = imported_funcs + reader.count();
+            }
+            _ => {}
+        }
+    }
+    Ok((imported_funcs..total_funcs).collect())
+}

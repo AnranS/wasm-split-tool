@@ -26,7 +26,7 @@ fn split_demo_and_run() {
             ColdSelector::Name("cold_a".into()),
             ColdSelector::Name("cold_b".into()),
         ],
-        cold_to_hot: ColdToHotPolicy::Reject,
+        cold_to_hot: ColdToHotPolicy::Strict,
         strip_custom_sections: false,
     };
     let result = split_bytes(&original_wasm, &cfg).expect("split");
@@ -210,7 +210,7 @@ fn rejects_cold_to_hot_direct_call() {
     let wasm = wat::parse_str(wat).unwrap();
     let cfg = SplitConfig {
         cold_functions: vec![ColdSelector::Name("cold".into())],
-        cold_to_hot: ColdToHotPolicy::Reject,
+        cold_to_hot: ColdToHotPolicy::Strict,
         strip_custom_sections: false,
     };
     let err = split_bytes(&wasm, &cfg).unwrap_err().to_string();
@@ -233,7 +233,7 @@ fn splits_by_funcidx_on_stripped_wasm() {
     // after $hot, which is funcidx 0).
     let cfg = SplitConfig {
         cold_functions: vec![ColdSelector::FuncIndex(1), ColdSelector::FuncIndex(2)],
-        cold_to_hot: ColdToHotPolicy::Reject,
+        cold_to_hot: ColdToHotPolicy::Strict,
         strip_custom_sections: false,
     };
     let result = split_bytes(&stripped, &cfg).expect("split by funcidx works on stripped wasm");
@@ -349,7 +349,7 @@ fn rejects_cold_function_not_in_table() {
     let wasm = wat::parse_str(wat).unwrap();
     let cfg = SplitConfig {
         cold_functions: vec![ColdSelector::Name("cold".into())],
-        cold_to_hot: ColdToHotPolicy::Reject,
+        cold_to_hot: ColdToHotPolicy::Strict,
         strip_custom_sections: false,
     };
     let err = split_bytes(&wasm, &cfg).unwrap_err().to_string();

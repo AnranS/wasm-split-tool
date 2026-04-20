@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "tool_version": "0.1.0",
+  "primary": {
+    "size_bytes": 303,
+    "function_count": 6
+  },
+  "archive": {
+    "size_bytes": 200,
+    "function_count": 2,
+    "raw_body_bytes": 15,
+    "stored_body_bytes": 15
+  },
+  "split_functions": [
+    {
+      "label": "cold_a",
+      "name": "cold_a",
+      "func_index": 1,
+      "table_index": 1
+    },
+    {
+      "label": "cold_b",
+      "name": "cold_b",
+      "func_index": 2,
+      "table_index": 2
+    }
+  ],
+  "table_size": 4,
+  "per_function_brotli": false,
+  "batch_size": 32
+}

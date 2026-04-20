@@ -1,8 +1,18 @@
 /**
  * Shape of `split-manifest.json` emitted by `wasm-split split`. Keep this
  * in sync with `wasm_split::splitter::Manifest` on the Rust side.
+ *
+ * Namespace / wait-function names are *not* in the manifest: they are
+ * protocol constants (see `DEFAULT_NAMING` in `archive-micro-modules.ts`)
+ * baked into both the Rust builder and the TS loader. Changing any of
+ * them is a schema-breaking change — bump {@link SPLIT_MANIFEST_SCHEMA_VERSION}
+ * and bump the crate version in lockstep.
  */
 export interface SplitManifest {
+  /** See {@link SPLIT_MANIFEST_SCHEMA_VERSION}. */
+  schema_version: number;
+  /** `wasm-split` CLI version that produced this manifest. Diagnostic only. */
+  tool_version: string;
   primary: { size_bytes: number; function_count: number };
   secondary: { size_bytes: number; function_count: number };
   split_functions: Array<{
@@ -13,12 +23,11 @@ export interface SplitManifest {
   }>;
   /** Initial / maximum size of the shared function table. */
   table_size: number;
-  /** JS-visible namespace primary uses to expose its shared instance state. */
-  primary_namespace: string;
-  /** JS-visible namespace for the wait trampoline machinery. */
-  split_namespace: string;
-  /** Name of the imported wait function (provided by the JS loader). */
-  wait_function: string;
-  /** Name of the i32 mutable global the stub writes the table-id into. */
-  wait_global: string;
 }
+
+/**
+ * Manifest schema version this runtime understands. Mirror of
+ * `wasm_split::SCHEMA_VERSION`. Any loader should refuse a manifest
+ * whose `schema_version` it doesn't know how to read.
+ */
+export const SPLIT_MANIFEST_SCHEMA_VERSION = 2;

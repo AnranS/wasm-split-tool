@@ -1,0 +1,23 @@
+# Cold functions for game.wat — 9 funcs across 4 distinct type signatures.
+# Layout (funcidx = tableIdx):
+#   0 frame_step        hot
+#   1 entity_update     hot
+#   2 rand              hot
+#   3 open_inventory    cold  (i32)->i32
+#   4 boss_battle_init  cold  (i32)->i32
+#   5 save_game         cold  (i32)->()
+#   6 load_game         cold  (i32)->i32
+#   7 settings_apply    cold  (i32,i32)->i32
+#   8 achievement_unlock cold (i32,i32)->i32
+#   9 credits_show      cold  ()->i32
+#  10 credits_version   cold  ()->i32
+#  11 debug_dump        cold  (i32)->()
+open_inventory
+boss_battle_init
+save_game
+load_game
+settings_apply
+achievement_unlock
+credits_show
+credits_version
+debug_dump

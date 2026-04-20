@@ -17,6 +17,11 @@
       "types": "./dist/prepare.d.ts",
       "import": "./dist/prepare.js",
       "require": "./dist/prepare.cjs"
+    },
+    "./internals": {
+      "types": "./dist/internals.d.ts",
+      "import": "./dist/internals.js",
+      "require": "./dist/internals.cjs"
     }
   },
   "files": [

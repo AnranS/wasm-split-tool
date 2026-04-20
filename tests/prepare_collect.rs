@@ -235,7 +235,7 @@ fn prepare_then_split_via_inverted_hot_list() {
             // call_cold_a / call_cold_b that aren't in any element segment;
             // RewriteToIndirect auto-promotes those into newly-allocated
             // table slots, matching what the production CLI default does.
-            cold_to_hot: ColdToHotPolicy::RewriteToIndirect,
+            cold_to_hot: ColdToHotPolicy::Rewrite,
             strip_custom_sections: false,
         },
     )
@@ -256,5 +256,7 @@ fn local_funcidxs_inverts_hot_set_correctly() {
     use wasm_split::local_funcidxs;
     let bytes = wat::parse_str(DEMO_WAT).unwrap();
     let locals = local_funcidxs(&bytes).unwrap();
-    assert_eq!(locals, (0u32..8).collect::<Vec<_>>());
+    // `local_funcidxs` returns `Range<u32>` so it's iterator-friendly.
+    assert_eq!(locals, 0u32..8);
+    assert_eq!(locals.collect::<Vec<_>>(), (0u32..8).collect::<Vec<_>>());
 }

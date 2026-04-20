@@ -35,7 +35,6 @@
 - [性能](#%E6%80%A7%E8%83%BD)
 - [仓库结构](#%E4%BB%93%E5%BA%93%E7%BB%93%E6%9E%84)
 - [测试](#%E6%B5%8B%E8%AF%95)
-- [贡献](#%E8%B4%A1%E7%8C%AE)
 - [许可证](#%E8%AE%B8%E5%8F%AF%E8%AF%81)
 
 ---
@@ -399,15 +398,6 @@ cd runtime && npm install && npm test
 
 - `runtime/test/loader.test.ts`（×9）—— `WasmSplitLoader` 在三种 strategy（`eager` / `lazy` / `on-demand`）下的行为、`SecondaryNotReadyError`、`onColdHit` 上报钩子、`loadSecondary` 幂等性、宿主预加载入口（`WebAssembly.Module`、在飞的 `Promise<ArrayBuffer>`、thunk）、用户 imports 合并。
 - `runtime/test/prepare.test.ts`（×6）—— `createPrepareClient` 的批量、周期刷写顺序、i32↔u32 coerce、bitmap 分配、刷写失败上报。
-
-## 贡献
-
-欢迎 PR，几点约定：
-
-- 请保持 `cargo test --release` 和 `cd runtime && npm test` 全绿。新增行为请同时加对应测试。
-- Rust 代码请 `cargo fmt`。`cargo clippy` 现在还是有些噪音 —— 帮助减少 lint 的 PR 非常欢迎，但请不要在新代码里引入新的 lint。
-- 分包器刻意保守：宁可早报错，也不要产出一个运行时才 trap 的 wasm。遇到"新输入形态让 checker 误判"时，**改 checker 让它认识这种形态**，而不是放松不变量。
-- 报 bug 时最好带一个最小 `.wat` reproduce（以及你用的 `wasm-split` 命令行）—— 比十段文字描述都管用。
 
 ## 许可证
 

@@ -47,7 +47,6 @@ you have a large wasm module and a clear hot/cold boundary.
 - [Performance](#performance)
 - [Repository layout](#repository-layout)
 - [Testing](#testing)
-- [Contributing](#contributing)
 - [License](#license)
 
 ---
@@ -484,22 +483,6 @@ cd runtime && npm install && npm test
 - `runtime/test/prepare.test.ts` (×6) — `createPrepareClient`
   batching, periodic flush ordering, i32↔u32 coercion, bitmap alloc,
   flush-error reporting.
-
-## Contributing
-
-Contributions welcome. A few notes:
-
-- Please keep `cargo test --release` and `cd runtime && npm test`
-  green. Adding a new behaviour? Add the corresponding test.
-- Rust code should be `cargo fmt` clean. `cargo clippy` output is
-  still noisy in spots — PRs that reduce it are welcome; please don't
-  introduce new lints on top.
-- The splitter is intentionally conservative: it errors out early
-  instead of producing a wasm that will trap at runtime. If a new
-  input shape trips the checker, prefer teaching the checker over
-  relaxing the invariant.
-- For bug reports that involve a specific wasm, a minimal `.wat`
-  reproducer (and the `wasm-split` invocation) is worth ten paragraphs.
 
 ## License
 
